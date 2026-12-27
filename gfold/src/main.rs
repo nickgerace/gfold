@@ -163,7 +163,7 @@ mod tests {
         // Setup repo opts
         let mut opts = RepositoryInitOptions::new();
         let initial_head = "main";
-        opts.initial_head(initial_head);
+        opts.initial_head(initial_head)?;
 
         // Repo One
         Repository::init_opts(&repo_one, &opts)?;
