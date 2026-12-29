@@ -80,7 +80,7 @@ just mangen
 - [ ] Commit the change
 
 ```zsh
-jj commit -m "gfold: update to $NEW_TAG"
+jj commit -m "gfold: update to $NEW_TAG" -m "Prepare gfold for release version $NEW_TAG."
 ```
 
 - [ ] Test and verify the publishing workflow
