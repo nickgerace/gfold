@@ -373,20 +373,6 @@ mod tests {
     }
 
     #[test]
-    fn local_email_takes_priority() -> anyhow::Result<()> {
-        let root = tempdir()?;
-        let repo_path = create_directory(&root, "repo")?;
-        let repository = Repository::init(&repo_path)?;
-        repository
-            .config()?
-            .set_str("user.email", "local@example.com")?;
-
-        let view = RepositoryView::new(&repo_path, true, false)?;
-        assert_eq!(Some("local@example.com".to_string()), view.email);
-        Ok(())
-    }
-
-    #[test]
     fn submodule_display_standard() -> anyhow::Result<()> {
         use config::ColorMode;
         use repository_view::SubmoduleView;

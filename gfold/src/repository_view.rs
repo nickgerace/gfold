@@ -135,8 +135,6 @@ impl RepositoryView {
                 return None;
             }
         };
-        // Look up the value by name so that the highest priority level (local over global and
-        // system) wins. Iterating over all entries yields the lowest priority level first.
         match config.get_string("user.email") {
             Ok(value) => Some(value),
             Err(e) => {
@@ -144,5 +142,37 @@ impl RepositoryView {
                 None
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use git2::{Config, ConfigLevel, Repository};
+    use tempfile::tempdir;
+
+    use super::RepositoryView;
+
+    #[allow(clippy::panic_in_result_fn)]
+    #[test]
+    fn local_email_takes_priority() -> anyhow::Result<()> {
+        let root = tempdir()?;
+        let repository = Repository::init(root.path().join("repo"))?;
+        let global_config = root.path().join("global.gitconfig");
+        let local_config = repository.path().join("config");
+        fs::write(&global_config, "[user]\n\temail = global@example.com\n")?;
+        Config::open(&local_config)?.set_str("user.email", "local@example.com")?;
+
+        let mut config = Config::new()?;
+        config.add_file(&global_config, ConfigLevel::Global, false)?;
+        config.add_file(&local_config, ConfigLevel::Local, false)?;
+        repository.set_config(&config)?;
+
+        assert_eq!(
+            RepositoryView::get_email(&repository).as_deref(),
+            Some("local@example.com")
+        );
+        Ok(())
     }
 }
