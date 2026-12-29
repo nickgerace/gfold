@@ -6,47 +6,117 @@ This document contains all information related to release.
 
 See the [CHANGELOG](../CHANGELOG.md) for more information.
 
-## Checklist
+## Preparation Checklist
 
-Steps should be executed in sequential order.
+Run the commands in order. Stop if a command fails. Please note: these steps have only been tested
+with `bash`.
 
-- [ ] Checkout and rebase `main` to its latest commit, then checkout a new branch
-- [ ] Change the `version` field in [`gfold/Cargo.toml`](../gfold/Cargo.toml) to the new tag
-- [ ] Open a web browser tab to the following link: `https://github.com/nickgerace/gfold/compare/<last-tag>...main`
+- [ ] Enter the previous release tag and the new CalVer tag
+
+```bash
+read -r -p 'previous release tag: ' LAST_TAG &&
+read -r -p 'new release tag: ' NEW_TAG &&
+(
+  set -e
+  CALVER='^[0-9]{4}\.([1-9]|1[0-2])\.(0|[1-9][0-9]*)$'
+  if [[ ! $LAST_TAG =~ $CALVER || ! $NEW_TAG =~ $CALVER ]]; then
+    printf 'both tags must be CalVer\n' >&2
+    exit 1
+  fi
+
+  jj git fetch --remote origin
+  PREVIOUS=$(jj log --no-graph -T commit_id -r "tags(exact:\"$LAST_TAG\") & ::main@origin")
+  if [[ -z $PREVIOUS ]]; then
+    printf 'previous tag is missing from main: %s\n' "$LAST_TAG" >&2
+    exit 1
+  fi
+
+  EXISTING=$(jj log --no-graph -T commit_id -r "tags(exact:\"$NEW_TAG\") | remote_tags(exact:\"$NEW_TAG\")")
+  if [[ -n $EXISTING ]]; then
+    printf 'tag already exists: %s\n' "$NEW_TAG" >&2
+    exit 1
+  fi
+)
+```
+
+- [ ] Start a release change on the latest `main`
+
+```bash
+jj new main@origin
+```
+
+- [ ] Review the changes since the previous release tag
+
+```bash
+jj log -r "$LAST_TAG..main@origin"
+jj diff --from "$LAST_TAG" --to main@origin
+```
+
 - [ ] Add a new section the version in [`CHANGELOG.md`](../CHANGELOG.md) with the current date
-- [ ] Using the diff, commit messages and commit title, populate the new section with all user-relevant changes
-- [ ] Once the section is finalized, determine what field should be bumped (alongside the section title) using the release version scheme
+- [ ] Using the diff above, populate the new section with all user-relevant changes
+- [ ] Update the section title and [`gfold/Cargo.toml`](../gfold/Cargo.toml) to match the new tag
+
+```bash
+VERSION_EDIT="s/^version = \".*\"$/version = \"$NEW_TAG\"/"
+if sed --version >/dev/null 2>&1; then
+  sed -i -e "$VERSION_EDIT" gfold/Cargo.toml
+else
+  sed -i '' -e "$VERSION_EDIT" gfold/Cargo.toml
+fi
+```
+
 - [ ] Verify that everything looks/works as expected:
 
-```shell
+```bash
 just ci
 ```
 
-- [ ] Run `--generate-man` and verify that everything looks/works as expected:
+- [ ] Run `--generate-man` and verify that everything looks/works as expected
 
-```shell
+```bash
 just mangen
 ```
 
-- [ ] Create and _do not merge_ a commit with the following message: `Update to <tag>`
-- [ ] Test and verify the publishing workflow:
+- [ ] Commit the change
 
-```shell
+```bash
+jj commit -m "gfold: update to $NEW_TAG"
+```
+
+- [ ] Test and verify the publishing workflow
+
+```bash
 cargo publish --dry-run
 ```
 
-- [ ] Merge the preparation commit into `main`
-- [ ] Checkout and rebase `main` to its latest commit, which should be the aforementioned commit
-- [ ] Tag and push the tag:
+## Release Checklist
 
-```shell
-git tag <tag>
-git push --tags origin main
+- [ ] Capture the release revision, update `main`, and push
+
+```bash
+REV=$(jj log -r @- --no-graph -T commit_id) &&
+jj bookmark set main -r "$REV" &&
+jj git push --remote origin -b main
 ```
 
-- [ ] Publish the crate:
+- [ ] Read the tag from the release commit's `gfold/Cargo.toml` and push it:
 
-```shell
+```bash
+jj git fetch --remote origin &&
+NEW_TAG=$(
+  set -o pipefail
+  jj file show -r "$REV" gfold/Cargo.toml |
+    awk -F '"' '/^version = "/ && !found { print $2; found = 1 }'
+) &&
+test -n "$NEW_TAG" &&
+jj tag set "$NEW_TAG" -r "$REV & ::main@origin" &&
+jj git push --remote origin --tag "$NEW_TAG"
+```
+
+- [ ] Publish the crate from the tagged commit
+
+```bash
+jj new "$NEW_TAG" &&
 cargo publish
 ```
 
