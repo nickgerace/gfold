@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, HashSet};
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
 use futures::TryStreamExt as _;
@@ -11,12 +11,11 @@ use jj_lib::default_backend_factories::{
 use jj_lib::gitignore::GitIgnoreFile;
 use jj_lib::matchers::{EverythingMatcher, NothingMatcher};
 use jj_lib::object_id::ObjectId as _;
-use jj_lib::repo::Repo as _;
+use jj_lib::repo::{ReadonlyRepo, Repo as _};
 use jj_lib::revset::{ResolvedRevsetExpression, RevsetExpression};
 use jj_lib::settings::UserSettings;
 use jj_lib::working_copy::SnapshotOptions;
 use jj_lib::workspace::{DefaultWorkspaceLoaderFactory, WorkspaceLoaderFactory as _};
-use jj_lib::workspace_store::{SimpleWorkspaceStore, WorkspaceStore as _};
 use log::{info, trace};
 use pollster::FutureExt as _;
 
@@ -80,7 +79,7 @@ impl RepositoryReport {
 }
 
 pub(crate) fn process_targets(targets: Vec<PathBuf>) -> Result<()> {
-    let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
+    let settings = UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
     let mut repositories = BTreeMap::<PathBuf, Vec<PathBuf>>::new();
     let mut failures = Vec::new();
     for path in targets {
@@ -125,20 +124,6 @@ fn repository_key(repo_path: &Path) -> std::io::Result<PathBuf> {
     std::fs::canonicalize(repo_path)
 }
 
-fn normalize_path(path: &Path) -> PathBuf {
-    let mut normalized = PathBuf::new();
-    for component in path.components() {
-        match component {
-            Component::ParentDir => {
-                normalized.pop();
-            }
-            Component::CurDir => {}
-            other => normalized.push(other.as_os_str()),
-        }
-    }
-    normalized
-}
-
 fn inspect_repository(
     workspace_paths: Vec<PathBuf>,
     settings: &UserSettings,
@@ -147,18 +132,22 @@ fn inspect_repository(
         .first()
         .context("repository has no workspaces")?
         .clone();
+    let loader = DefaultWorkspaceLoaderFactory.create(&first_workspace_path)?;
+    let repo_path = repository_key(loader.repo_path())?;
+    let store_path = repo_path.join("workspace_store").join("index");
+    anyhow::ensure!(
+        store_path.is_file(),
+        "workspace store index is missing at {}",
+        store_path.display()
+    );
+
     let mut workspaces = Vec::new();
     for path in workspace_paths {
         workspaces.push(inspect_workspace(&path, settings)?);
     }
-    let loader = DefaultWorkspaceLoaderFactory.create(&first_workspace_path)?;
-    let workspace = loader.load(
-        settings,
-        &default_backend_factories(),
-        &default_working_copy_factories(),
-    )?;
-    let repo = workspace.repo_loader().load_at_head().block_on()?;
-    let stale_workspaces = find_stale_workspaces(repo.as_ref(), workspace.repo_path(), settings)?;
+    let repo_loader = default_backend_factories().load_repo(settings, &repo_path)?;
+    let repo = repo_loader.load_at_head(None).block_on()?;
+    let stale_workspaces = find_stale_workspaces(repo.as_ref(), &repo_path, settings)?;
     let stacks = find_local_stacks(repo.as_ref())?;
     let conflicted_bookmarks = find_conflicted_bookmarks(repo.as_ref());
     let divergent_changes = find_divergent_changes(repo.as_ref())?;
@@ -173,61 +162,42 @@ fn inspect_repository(
 }
 
 fn find_stale_workspaces(
-    repo: &dyn jj_lib::repo::Repo,
-    repo_path: &Path,
+    repo: &ReadonlyRepo,
+    expected_repo_path: &Path,
     settings: &UserSettings,
 ) -> Result<Vec<StaleWorkspace>> {
-    let expected_repo_path = repository_key(repo_path)?;
-    let store_path = expected_repo_path.join("workspace_store").join("index");
-    anyhow::ensure!(
-        store_path.is_file(),
-        "workspace store index is missing at {}",
-        store_path.display()
-    );
-    let store = SimpleWorkspaceStore::load(&expected_repo_path)?;
+    let store = repo.loader().workspace_store();
     let mut stale = Vec::new();
     for name in repo.view().wc_commit_ids().keys() {
-        let stored_path = store.get_workspace_path(name)?.with_context(|| {
+        let path = store.get_workspace_path(name)?.with_context(|| {
             format!(
                 "workspace {} is missing from the workspace store",
                 name.as_str()
             )
         })?;
-        let paths = if stored_path.is_absolute() {
-            vec![stored_path]
-        } else {
-            // Workspace entries can be written against either repository path spelling.
-            vec![
-                normalize_path(&repo_path.join(&stored_path)),
-                normalize_path(&expected_repo_path.join(stored_path)),
-            ]
-        };
-        let valid = paths.iter().any(|path| {
-            DefaultWorkspaceLoaderFactory
-                .create(path)
-                .ok()
-                .is_some_and(|loader| {
-                    repository_key(loader.repo_path()).is_ok_and(|key| key == expected_repo_path)
-                        && loader
-                            .load(
-                                settings,
-                                &default_backend_factories(),
-                                &default_working_copy_factories(),
-                            )
-                            .is_ok_and(|workspace| workspace.workspace_name() == name)
-                })
-        });
+        let valid = DefaultWorkspaceLoaderFactory
+            .create(&path)
+            .ok()
+            .is_some_and(|loader| {
+                repository_key(loader.repo_path()).is_ok_and(|key| key == expected_repo_path)
+                    && loader
+                        .load(
+                            settings,
+                            &default_backend_factories(),
+                            &default_working_copy_factories(),
+                        )
+                        .is_ok_and(|workspace| workspace.workspace_name() == name)
+            });
         if valid {
             continue;
         }
-        let path = &paths[0];
-        let display_path = std::fs::canonicalize(path)
+        let display_path = std::fs::canonicalize(&path)
             .ok()
             .or_else(|| {
                 let parent = std::fs::canonicalize(path.parent()?).ok()?;
                 Some(parent.join(path.file_name()?))
             })
-            .unwrap_or_else(|| path.clone());
+            .unwrap_or(path);
         stale.push(StaleWorkspace {
             name: name.as_str().to_owned(),
             path: display_path,
@@ -293,13 +263,13 @@ fn find_local_stacks(repo: &dyn jj_lib::repo::Repo) -> Result<Vec<LocalStack>> {
     let remote_ids = view
         .all_remote_bookmarks()
         .filter(|(symbol, remote_ref)| symbol.remote.as_str() != "git" && remote_ref.is_present())
-        .flat_map(|(_, remote_ref)| remote_ref.target.added_ids().cloned())
+        .flat_map(|(_, remote_ref)| remote_ref.target.adds().flatten().cloned())
         .chain(
             view.all_remote_tags()
                 .filter(|(symbol, remote_ref)| {
                     symbol.remote.as_str() != "git" && remote_ref.is_present()
                 })
-                .flat_map(|(_, remote_ref)| remote_ref.target.added_ids().cloned()),
+                .flat_map(|(_, remote_ref)| remote_ref.target.adds().flatten().cloned()),
         )
         .collect::<Vec<_>>();
     let local_expression = local_only_expression(remote_ids);
@@ -328,11 +298,11 @@ fn find_conflicted_bookmarks(repo: &dyn jj_lib::repo::Repo) -> Vec<String> {
     let view = repo.view();
     let mut names = view
         .local_bookmarks()
-        .filter(|(_, target)| target.has_conflict())
+        .filter(|(_, target)| !target.is_resolved())
         .map(|(name, _)| name.as_str().to_owned())
         .chain(
             view.all_remote_bookmarks()
-                .filter(|(_, remote_ref)| remote_ref.target.has_conflict())
+                .filter(|(_, remote_ref)| !remote_ref.target.is_resolved())
                 .map(|(symbol, _)| symbol.to_string()),
         )
         .collect::<Vec<_>>();
@@ -347,7 +317,7 @@ fn find_divergent_changes(repo: &dyn jj_lib::repo::Repo) -> Result<Vec<Divergent
         .values()
         .chain(
             view.local_bookmarks()
-                .flat_map(|(_, target)| target.added_ids()),
+                .flat_map(|(_, target)| target.adds().flatten()),
         )
         .cloned()
         .collect::<Vec<_>>();
@@ -423,7 +393,7 @@ fn ignorable_working_copy_ids(
             continue;
         }
         let commit = repo.store().get_commit(commit_id)?;
-        if commit.description().is_empty() && commit.is_empty(repo).block_on()? {
+        if commit.description().is_empty() && commit.is_empty(repo.index()).block_on()? {
             ignored.push(commit_id.clone());
         }
     }
@@ -578,11 +548,10 @@ mod tests {
     use jj_lib::config::StackedConfig;
     use jj_lib::default_backend_factories::default_working_copy_factory;
     use jj_lib::op_store::{RefTarget, RemoteRef, RemoteRefState};
-    use jj_lib::ref_name::{RefName, RemoteName, RemoteRefSymbol, WorkspaceNameBuf};
+    use jj_lib::ref_name::{RefName, RemoteName, RemoteRefSymbol, WorkspaceName, WorkspaceNameBuf};
     use jj_lib::repo::{ReadonlyRepo, Repo as _};
     use jj_lib::settings::UserSettings;
     use jj_lib::workspace::Workspace;
-    use jj_lib::workspace_store::{SimpleWorkspaceStore, WorkspaceStore as _};
     use pollster::FutureExt as _;
 
     use super::{
@@ -654,8 +623,10 @@ mod tests {
     #[test]
     fn conflicted_local_and_remote_bookmarks_need_attention() -> Result<()> {
         let temp_dir = tempfile::tempdir()?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path()).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path(), WorkspaceName::DEFAULT)
+            .block_on()?;
         let mut transaction = repo.start_transaction();
         let first = transaction
             .repo_mut()
@@ -715,8 +686,10 @@ mod tests {
     #[test]
     fn divergent_local_commit_is_reported() -> Result<()> {
         let temp_dir = tempfile::tempdir()?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path()).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path(), WorkspaceName::DEFAULT)
+            .block_on()?;
         let mut transaction = repo.start_transaction();
         let base = transaction
             .repo_mut()
@@ -799,8 +772,10 @@ mod tests {
     #[test]
     fn divergent_change_versions_are_reported() -> Result<()> {
         let temp_dir = tempfile::tempdir()?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path()).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path(), WorkspaceName::DEFAULT)
+            .block_on()?;
         let (repo, older, newer) = write_divergent_versions(&repo)?;
         assert!(find_divergent_changes(repo.as_ref())?.is_empty());
 
@@ -831,8 +806,10 @@ mod tests {
     #[test]
     fn divergent_ancestor_of_bookmark_is_not_reported() -> Result<()> {
         let temp_dir = tempfile::tempdir()?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path()).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (_, repo) = Workspace::init_simple(&settings, temp_dir.path(), WorkspaceName::DEFAULT)
+            .block_on()?;
         let (repo, older, _) = write_divergent_versions(&repo)?;
 
         let mut transaction = repo.start_transaction();
@@ -860,14 +837,17 @@ mod tests {
         let second_root = temp_dir.path().join("second");
         std::fs::create_dir(&first_root)?;
         std::fs::create_dir(&second_root)?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (first_workspace, repo) = Workspace::init_simple(&settings, &first_root).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (first_workspace, repo) =
+            Workspace::init_simple(&settings, &first_root, WorkspaceName::DEFAULT).block_on()?;
         let (_, repo) = Workspace::init_workspace_with_existing_repo(
             &second_root,
             first_workspace.repo_path(),
             &repo,
             &*default_working_copy_factory(),
             WorkspaceNameBuf::from("second"),
+            Some(first_workspace.workspace_name()),
         )
         .block_on()?;
 
@@ -903,14 +883,17 @@ mod tests {
         let second_root = temp_dir.path().join("second");
         std::fs::create_dir(&first_root)?;
         std::fs::create_dir(&second_root)?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (first_workspace, repo) = Workspace::init_simple(&settings, &first_root).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (first_workspace, repo) =
+            Workspace::init_simple(&settings, &first_root, WorkspaceName::DEFAULT).block_on()?;
         Workspace::init_workspace_with_existing_repo(
             &second_root,
             first_workspace.repo_path(),
             &repo,
             &*default_working_copy_factory(),
             WorkspaceNameBuf::from("second"),
+            Some(first_workspace.workspace_name()),
         )
         .block_on()?;
 
@@ -947,14 +930,17 @@ mod tests {
         let second_root = real_root.join("second");
         std::fs::create_dir(&first_root)?;
         std::fs::create_dir(&second_root)?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (first_workspace, repo) = Workspace::init_simple(&settings, &first_root).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (first_workspace, repo) =
+            Workspace::init_simple(&settings, &first_root, WorkspaceName::DEFAULT).block_on()?;
         Workspace::init_workspace_with_existing_repo(
             &second_root,
             first_workspace.repo_path(),
             &repo,
             &*default_working_copy_factory(),
             WorkspaceNameBuf::from("second"),
+            Some(first_workspace.workspace_name()),
         )
         .block_on()?;
 
@@ -973,18 +959,21 @@ mod tests {
         let second_root = temp_dir.path().join("second");
         std::fs::create_dir(&first_root)?;
         std::fs::create_dir(&second_root)?;
-        let settings = UserSettings::from_config(StackedConfig::with_defaults())?;
-        let (first_workspace, repo) = Workspace::init_simple(&settings, &first_root).block_on()?;
+        let settings =
+            UserSettings::from_config_and_home_dir(StackedConfig::with_defaults(), None)?;
+        let (first_workspace, repo) =
+            Workspace::init_simple(&settings, &first_root, WorkspaceName::DEFAULT).block_on()?;
         Workspace::init_workspace_with_existing_repo(
             &second_root,
             first_workspace.repo_path(),
             &repo,
             &*default_working_copy_factory(),
             WorkspaceNameBuf::from("second"),
+            Some(first_workspace.workspace_name()),
         )
         .block_on()?;
 
-        let store = SimpleWorkspaceStore::load(first_workspace.repo_path())?;
+        let store = first_workspace.repo_loader().workspace_store();
         store.forget(&[&WorkspaceNameBuf::from("second")])?;
         let missing_entry = inspect_repository(vec![first_root.clone()], &settings).unwrap_err();
         assert!(
@@ -993,13 +982,15 @@ mod tests {
                 .contains("workspace second is missing from the workspace store")
         );
 
-        std::fs::remove_file(first_workspace.repo_path().join("workspace_store/index"))?;
+        let index_path = first_workspace.repo_path().join("workspace_store/index");
+        std::fs::remove_file(&index_path)?;
         let missing_index = inspect_repository(vec![first_root], &settings).unwrap_err();
         assert!(
             missing_index
                 .to_string()
                 .contains("workspace store index is missing")
         );
+        assert!(!index_path.exists());
 
         Ok(())
     }
