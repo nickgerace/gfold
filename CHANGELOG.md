@@ -5,11 +5,14 @@
 - The format was inspired by [Keep a Changelog](https://keepachangelog.com/en/1.0.0/)
 - This project follows the [CalVer](https://calver.org) versioning scheme (more details in the [versioning-scheme](docs/versioning-scheme.md) docs)
 
+## `2026.12.1` - Tue 29 Dec 2026
+
+- Prefer repository-local `user.email` when displaying repository status from [@dsadawq3](https://github.com/dsadawq3) ([#312](https://github.com/nickgerace/gfold/pull/312))
+
 ## `2026.12.0` - Tue 29 Dec 2026
 
-- Keep repository status scans read-only by leaving Git indexes unchanged
-- Show submodule statuses beneath their parent repositories in the standard and standard-alphabetical display modes from [@dwaddle](https://github.com/dwaddle)
-- Update dependencies, including the upgrade to `git2` 0.22 with libgit2 2.0 support from [@chenrui333](https://github.com/chenrui333)
+- Show submodule statuses beneath their parent repositories in the standard and standard-alphabetical display modes from [@dwaddle](https://github.com/dwaddle) ([#309](https://github.com/nickgerace/gfold/pull/309))
+- Update dependencies, including the upgrade to `git2` 0.22 with libgit2 2.0 support from [@chenrui333](https://github.com/chenrui333) ([#311](https://github.com/nickgerace/gfold/pull/311))
 
 ## `2026.9.0` - Fri 11 Sep 2026
 

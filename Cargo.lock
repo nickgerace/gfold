@@ -672,7 +672,7 @@ dependencies = [
 
 [[package]]
 name = "gfold"
-version = "2026.12.0"
+version = "2026.12.1"
 dependencies = [
  "anyhow",
  "clap",

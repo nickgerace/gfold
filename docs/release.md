@@ -50,6 +50,11 @@ jj new main@origin
 
 ```sh
 jj log -r "$LAST_TAG..main@origin"
+```
+
+- [ ] Review the overall diff
+
+```sh
 jj diff --from "$LAST_TAG" --to main@origin
 ```
 
