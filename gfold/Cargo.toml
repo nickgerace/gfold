@@ -6,7 +6,6 @@ edition = "2024"
 authors = ["Nick Gerace <nickagerace@gmail.com>"]
 categories = ["command-line-utilities", "command-line-interface"]
 description = "CLI tool to help keep track of your Git repositories."
-homepage = "https://github.com/nickgerace/gfold"
 keywords = ["git", "cli"]
 license = "Apache-2.0"
 readme = "../README.md"
