@@ -54,7 +54,9 @@ impl Status {
 
         // We'll include all untracked files and directories in the status options.
         let mut opts = StatusOptions::new();
-        opts.include_untracked(true).recurse_untracked_dirs(true);
+        opts.include_untracked(true)
+            .recurse_untracked_dirs(true)
+            .update_index(false);
 
         // If "head" is "None" and statuses are empty, then the repository_view must be clean because there
         // are no commits to push.
