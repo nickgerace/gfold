@@ -135,28 +135,14 @@ impl RepositoryView {
                 return None;
             }
         };
-        let mut entries = match config.entries(None) {
-            Ok(v) => v,
+        // Look up the value by name so that the highest priority level (local over global and
+        // system) wins. Iterating over all entries yields the lowest priority level first.
+        match config.get_string("user.email") {
+            Ok(value) => Some(value),
             Err(e) => {
                 trace!("ignored error: {e}");
-                return None;
-            }
-        };
-
-        // Greedily find our "user.email" value. Return the first result found.
-        while let Some(entry) = entries.next() {
-            match entry {
-                Ok(entry) => match entry.name() {
-                    Ok("user.email") => match entry.value() {
-                        Ok(value) => return Some(value.to_string()),
-                        Err(e) => debug!("ignored error: {e}"),
-                    },
-                    Ok(_) => {}
-                    Err(e) => debug!("ignored error: {e}"),
-                },
-                Err(e) => debug!("ignored error: {e}"),
+                None
             }
         }
-        None
     }
 }
