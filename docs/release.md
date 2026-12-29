@@ -9,11 +9,11 @@ See the [CHANGELOG](../CHANGELOG.md) for more information.
 ## Preparation Checklist
 
 Run the commands in order. Stop if a command fails. Please note: these steps have only been tested
-with `bash`.
+with `zsh`.
 
 - [ ] Enter the previous release tag and the new CalVer tag
 
-```bash
+```zsh
 read -r -p 'previous release tag: ' LAST_TAG &&
 read -r -p 'new release tag: ' NEW_TAG &&
 (
@@ -41,13 +41,13 @@ read -r -p 'new release tag: ' NEW_TAG &&
 
 - [ ] Start a release change on the latest `main`
 
-```bash
+```zsh
 jj new main@origin
 ```
 
 - [ ] Review the changes since the previous release tag
 
-```bash
+```zsh
 jj log -r "$LAST_TAG..main@origin"
 jj diff --from "$LAST_TAG" --to main@origin
 ```
@@ -56,7 +56,7 @@ jj diff --from "$LAST_TAG" --to main@origin
 - [ ] Using the diff above, populate the new section with all user-relevant changes
 - [ ] Update the section title and [`gfold/Cargo.toml`](../gfold/Cargo.toml) to match the new tag
 
-```bash
+```zsh
 VERSION_EDIT="s/^version = \".*\"$/version = \"$NEW_TAG\"/"
 if sed --version >/dev/null 2>&1; then
   sed -i -e "$VERSION_EDIT" gfold/Cargo.toml
@@ -67,41 +67,46 @@ fi
 
 - [ ] Verify that everything looks/works as expected:
 
-```bash
+```zsh
 just ci
 ```
 
 - [ ] Run `--generate-man` and verify that everything looks/works as expected
 
-```bash
+```zsh
 just mangen
 ```
 
 - [ ] Commit the change
 
-```bash
+```zsh
 jj commit -m "gfold: update to $NEW_TAG"
 ```
 
 - [ ] Test and verify the publishing workflow
 
-```bash
+```zsh
 cargo publish --dry-run
 ```
 
 ## Release Checklist
 
-- [ ] Capture the release revision, update `main`, and push
+- [ ] Capture the release revision and update `main`
 
-```bash
+```zsh
 REV=$(jj log -r @- --no-graph -T commit_id) &&
-jj bookmark set main -r "$REV" &&
+jj bookmark set main -r "$REV"
+```
+
+- [ ] Push `main`
+
+```zsh
 jj git push --remote origin -b main
 ```
 
-- [ ] Read the tag from the release commit's `gfold/Cargo.toml` and push it:
+- [ ] Read the tag from the release commit's `gfold/Cargo.toml`:
 
-```bash
+```zsh
 jj git fetch --remote origin &&
 NEW_TAG=$(
   set -o pipefail
@@ -109,13 +114,18 @@ NEW_TAG=$(
     awk -F '"' '/^version = "/ && !found { print $2; found = 1 }'
 ) &&
 test -n "$NEW_TAG" &&
-jj tag set "$NEW_TAG" -r "$REV & ::main@origin" &&
+jj tag set "$NEW_TAG" -r "$REV & ::main@origin"
+```
+
+- [ ] Push the tag
+
+```zsh
 jj git push --remote origin --tag "$NEW_TAG"
 ```
 
 - [ ] Publish the crate from the tagged commit
 
-```bash
+```zsh
 jj new "$NEW_TAG" &&
 cargo publish
 ```
