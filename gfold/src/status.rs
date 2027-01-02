@@ -67,7 +67,7 @@ impl Status {
                         true => Status::Unpushed,
                         false => Status::Clean,
                     },
-                    None => Status::Clean,
+                    None => Status::Unpushed,
                 },
                 None => Status::Clean,
             },

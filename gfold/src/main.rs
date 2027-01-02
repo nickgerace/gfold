@@ -173,7 +173,8 @@ mod tests {
         Repository::init_opts(&repo_two, &opts)?;
 
         // Repo Three
-        Repository::init_opts(&repo_three, &opts)?;
+        let repository = Repository::init_opts(&repo_three, &opts)?;
+        commit(&repository, "HEAD")?;
 
         // Repo Four
         let repository = Repository::init_opts(&repo_four, &opts)?;
@@ -245,8 +246,8 @@ mod tests {
             )?,
             RepositoryView::finalize(
                 &repo_three,
-                Some("HEAD".to_string()),
-                Status::Clean,
+                Some(initial_head.to_string()),
+                Status::Unpushed,
                 None,
                 None,
                 Vec::with_capacity(0),
